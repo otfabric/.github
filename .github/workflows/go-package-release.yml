@@ -560,6 +560,54 @@ jobs:
             exit 1
           fi
 
+      - name: Refuse draft release notes
+        shell: bash
+        env:
+          TAG: ${{ steps.version.outputs.version_tag }}
+          GIT_TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          [ -f RELEASE.md ] || exit 0
+          # Assets of a published version are built again without its notes.
+          new=1
+          if git rev-parse -q --verify "refs/tags/$GIT_TAG" >/dev/null; then new=0; fi
+          # A section is a draft while a line "**Status:** draft" stands between
+          # its heading and its notes (DS-REL in otfabric/docsync, REL-001 in
+          # otfabric/engineering). This reads more as a draft than DS-REL does,
+          # which reports what it does not take for one: any Status line before
+          # the notes, a draft line among them, another heading of the version.
+          problem=$(awk -v tag="$TAG" -v new="$new" '
+            function draft(v) { return v in status }
+            { sub(/\r$/, "") }
+            tolower($0) ~ /^[[:space:]]*\*\*status:?\*\*:?[[:space:]]*draft/ { any = 1 }
+            /^[[:space:]]*(```|~~~)/ { fence = !fence; next }
+            fence { next }
+            /^##[[:space:]]+\[?v?[0-9]+\.[0-9]+\.[0-9]+/ {
+              v = $2; gsub(/[][]/, "", v); sub(/^v/, "", v); v = "v" v
+              head = 1; order[++n] = v; next
+            }
+            v == "" { next }
+            /^([-*+][[:space:]]|#)/ || /^---[[:space:]]*$/ { head = 0 }
+            tolower($0) ~ /^[[:space:]]*\*\*status:?\*\*/ {
+              s = tolower($0); sub(/^[[:space:]]*\*\*status:?\*\*:?[[:space:]]*/, "", s); sub(/[[:space:]]+$/, "", s)
+              if (head || s ~ /^draft/) status[v] = s
+            }
+            END {
+              if (fence && any) { print "a code block of RELEASE.md is not closed, and a line marks a draft"; exit }
+              for (i = 1; i <= n; i++) if (order[i] == tag) { at = i; break }
+              if (at && draft(tag)) { print "the notes of " tag " have the status \"" status[tag] "\": finalize them first, which removes the Status line"; exit }
+              for (i = 1; i <= n; i++) {
+                if (!draft(order[i])) continue
+                if (!at && new) { print "there are no notes of " tag ", and those of " order[i] " are a draft"; exit }
+                if (at && i > at) { print "the notes of " order[i] ", below those of " tag ", are a draft"; exit }
+              }
+            }
+          ' RELEASE.md)
+          if [ -n "$problem" ]; then
+            echo "::error file=RELEASE.md::$problem. No tag was created and nothing was published."
+            exit 1
+          fi
+
       - name: API compatibility
         id: api
         shell: bash
