@@ -152,6 +152,14 @@ jobs:
       - uses: actions/checkout@v7
       - run: scripts/selftest/release-notes.sh
 
+  release-draft:
+    name: Draft release notes are refused
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/selftest/release-draft.sh
+
   go-version:
     name: Release Go version resolution
     runs-on: ubuntu-latest

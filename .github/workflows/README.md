@@ -188,6 +188,18 @@ Both release workflows support an optional `RELEASE.md` file in the repo root (f
 
 Sections are delimited by `---`. Only the section matching the tag being released is extracted.
 
+### Draft, finalized, published
+
+Notes of a release under development are a **draft**: a line `**Status:** draft` stands between the heading and the notes (otfabric/docsync DS-REL v0.6.0 or later, REL-001 in otfabric/engineering). Removing the line **finalizes** them, in the pull request that prepares the release; the tag the workflow creates **publishes** them. No step waits for a later one: DS-REL accepts a draft without a tag, the finalizing pull request needs no tag for its required checks, and the release workflow needs the merged commit only.
+
+Before it checks the API, builds or tags anything, each release workflow refuses, in the step "Refuse draft release notes":
+
+- notes of the version with a Status line before the first note, a line that marks a draft anywhere, or a draft under another heading of the version (`## v1.3.0 — date`);
+- a version without notes while those of another version are a draft (they would be released under a commit log);
+- a draft below the notes of the version.
+
+A patch release (`bump: patch`) with its own section below the draft of the next version is released as before, and so is every `RELEASE.md` without a Status line. `bump: none` of `go-binary-release.yml` is refused when the notes of the published version are a draft, as it replaces the published notes with them.
+
 ## PR workflow and the required check
 
 A repository that adopts it runs its heavy validation once per pull request
