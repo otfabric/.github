@@ -747,6 +747,47 @@ jobs:
           fi
           echo "::warning::$msg (api-compatibility: report)"
 
+      - name: Fit the release notes into a GitHub release
+        id: body
+        # Before the tag: GitHub refuses a release body of more than 125000
+        # characters, and the tag would be there without its release.
+        shell: bash
+        env:
+          NOTES_FILE: ${{ steps.notes.outputs.file }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import os, pathlib, urllib.parse
+
+          limit = 120000  # UTF-8 bytes, which are at least as many as characters
+          e = os.environ
+          notes = pathlib.Path(e["NOTES_FILE"])
+          data = notes.read_bytes()
+          body, full = notes, ""
+          if len(data) > limit:
+              # Cut before a heading, else a paragraph, else a line.
+              text = data[:limit].decode(errors="ignore")
+              cut = -1
+              for mark in ("\n## ", "\n### ", "\n\n", "\n"):
+                  cut = text.rfind(mark)
+                  if cut >= limit // 2:
+                      break
+              text = text[:cut] if cut > 0 else text
+              if sum(l.lstrip().startswith("```") for l in text.splitlines()) % 2:
+                  text += "\n```"
+              url = f'{e["GITHUB_SERVER_URL"]}/{e["GITHUB_REPOSITORY"]}/releases/download/{urllib.parse.quote(e["TAG"], safe="")}/release-notes.md'
+              full = pathlib.Path(e["RUNNER_TEMP"]) / "full" / "release-notes.md"
+              full.parent.mkdir(exist_ok=True)
+              full.write_bytes(data)
+              body = pathlib.Path(e["RUNNER_TEMP"]) / "release-body.md"
+              body.write_text(f"These notes are shortened. All of them: [release-notes.md]({url}).\n\n{text.strip()}\n\n"
+                              f"*The rest is in [release-notes.md]({url}).*\n")
+              print(f"::notice::the release notes have {len(data)} bytes: the release has the first {body.stat().st_size} and all of them as release-notes.md")
+          with open(e["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"file={body}\nfull={full}\n")
+          PY
+
       - name: Download consumer results
         if: needs.consumers.result == 'success'
         uses: actions/download-artifact@v8
@@ -912,7 +953,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.version.outputs.tag }}
           PREFIX: ${{ inputs.release-name-prefix }}
-          NOTES_FILE: ${{ steps.notes.outputs.file }}
+          NOTES_FILE: ${{ steps.body.outputs.file }}
+          FULL_NOTES: ${{ steps.body.outputs.full }}
           EVIDENCE: ${{ steps.evidence.outputs.file }}
           SHA: ${{ github.sha }}
         run: |
@@ -928,7 +970,7 @@ jobs:
             --title "$title" \
             --notes-file "$NOTES_FILE" \
             --target "$SHA" \
-            "$EVIDENCE"
+            "$EVIDENCE" ${FULL_NOTES:+"$FULL_NOTES"}
 
       - name: Release summary
         shell: bash

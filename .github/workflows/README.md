@@ -188,6 +188,8 @@ Both release workflows support an optional `RELEASE.md` file in the repo root (f
 
 Sections are delimited by `---`. Only the section matching the tag being released is extracted.
 
+GitHub refuses a release body of more than 125000 characters. Notes of more than 120000 bytes are cut before the tag is made, at a heading where one is in reach; the body says so and links all of them, the asset `release-notes.md` of the release. Shorter notes are published unchanged.
+
 ### Draft, finalized, published
 
 Notes of a release under development are a **draft**: a line `**Status:** draft` stands between the heading and the notes (otfabric/docsync DS-REL v0.6.0 or later, REL-001 in otfabric/engineering). Removing the line **finalizes** them, in the pull request that prepares the release; the tag the workflow creates **publishes** them. No step waits for a later one: DS-REL accepts a draft without a tag, the finalizing pull request needs no tag for its required checks, and the release workflow needs the merged commit only.
