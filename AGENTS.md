@@ -35,6 +35,7 @@ This repository follows **otfabric/engineering policy 1.2**, profile **infrastru
 | anything | `go run ./cmd/otfabric-policy check <this repository>` from otfabric/engineering |
 | `go-ci.yml` policy steps | `scripts/selftest/policy.sh` |
 | release notes extraction | `scripts/selftest/release-notes.sh` |
+| the release body of long notes | `scripts/selftest/release-body.sh` |
 | the refusal of draft release notes | `scripts/selftest/release-draft.sh` |
 | the Go version of release builds | `scripts/selftest/go-version.sh` |
 | `scripts/rollout/pr-workflow.py` | `scripts/selftest/rollout.sh` |
