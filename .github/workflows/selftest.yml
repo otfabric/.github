@@ -42,13 +42,16 @@ jobs:
     secrets:
       OTFABRIC_READ_TOKEN: ${{ secrets.OTFABRIC_READ_TOKEN }}
 
-  # The v3 defaults: govulncheck on, cmd/ tested, atomic coverage.
+  # The v3 defaults: govulncheck on, cmd/ tested, atomic coverage. The policy
+  # job checks this repository's root, whose pin (1.9) the default checker
+  # (v1.2.0) cannot read, so policy-version follows the pin.
   go-ci-defaults:
     uses: ./.github/workflows/go-ci.yml
     with:
       module-dir: testdata/go-ci/lowcov
       go-versions: '["1.26"]'
       run-codecov: false
+      policy-version: v1.9.0
     secrets:
       OTFABRIC_READ_TOKEN: ${{ secrets.OTFABRIC_READ_TOKEN }}
 
