@@ -33,6 +33,7 @@ This repository follows **otfabric/engineering policy 1.9**, profile **infrastru
 | When you change… | Run |
 |---|---|
 | anything | `go run ./cmd/otfabric-policy check <this repository>` from otfabric/engineering |
+| `go-ci.yml` test matrix (`go-versions`, the go directive) | `scripts/selftest/matrix-floor.sh` |
 | `go-ci.yml` policy steps | `scripts/selftest/policy.sh` |
 | the default `policy-version` | `scripts/selftest/policy-pins.sh` (needs read access to otfabric/engineering) |
 | release notes extraction | `scripts/selftest/release-notes.sh` |
