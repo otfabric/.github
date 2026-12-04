@@ -1,0 +1,4 @@
+# Selftest fixture: a repository that pins policy 1.9 (scripts/selftest/policy-pins.sh).
+policy: "1.9"
+profile: infrastructure
+mode: report
