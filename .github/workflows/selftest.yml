@@ -38,20 +38,17 @@ jobs:
       coverage-mode: atomic
       fuzz-time: 5s
       run-policy: true
-      policy-version: v1.9.0
     secrets:
       OTFABRIC_READ_TOKEN: ${{ secrets.OTFABRIC_READ_TOKEN }}
 
-  # The v3 defaults: govulncheck on, cmd/ tested, atomic coverage. The policy
-  # job checks this repository's root, whose pin (1.9) the default checker
-  # (v1.2.0) cannot read, so policy-version follows the pin.
+  # The v3 defaults: govulncheck on, cmd/ tested, atomic coverage, and the
+  # default policy-version, which must read this repository's pin (1.9).
   go-ci-defaults:
     uses: ./.github/workflows/go-ci.yml
     with:
       module-dir: testdata/go-ci/lowcov
       go-versions: '["1.26"]'
       run-codecov: false
-      policy-version: v1.9.0
     secrets:
       OTFABRIC_READ_TOKEN: ${{ secrets.OTFABRIC_READ_TOKEN }}
 
@@ -73,7 +70,6 @@ jobs:
     with:
       module-dir: testdata/docs-check/pass
       mode: enforce
-      policy-version: v1.9.0
     secrets:
       OTFABRIC_READ_TOKEN: ${{ secrets.OTFABRIC_READ_TOKEN }}
 
@@ -134,6 +130,33 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: scripts/selftest/policy.sh
+
+  # The default policy-version reads the pins of the organisation's
+  # repositories (1.6 to 1.8), one without .otfabric/policy.yaml, and this
+  # repository's own. The real checker needs the token, which a pull request
+  # from a fork does not get: there the case is skipped, with a notice.
+  policy-pins:
+    name: Default policy-version reads the pins
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: false
+      - name: Run the default checker on the fixtures
+        env:
+          TOKEN: ${{ secrets.OTFABRIC_READ_TOKEN }}
+          FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          if [ -z "$TOKEN" ] && [ "$FORK" = true ]; then
+            echo "::notice::policy-pins skipped: pull request from a fork has no secrets"
+            exit 0
+          fi
+          [ -n "$TOKEN" ] || { echo "::error::OTFABRIC_READ_TOKEN is empty"; exit 1; }
+          git config --global url."https://x-access-token:${TOKEN}@github.com/otfabric/engineering".insteadOf "https://github.com/otfabric/engineering"
+          scripts/selftest/policy-pins.sh
 
   docs-check-modes:
     name: Docs check cases
