@@ -10,6 +10,13 @@ trap 'rm -rf "$work"' EXIT
 
 python3 "$root/scripts/selftest/extract-step.py" "$root/.github/workflows/docs-check.yml" docsync > "$work/step.sh"
 version=$(sed -nE '/docsync-version:/,/default:/s/^ *default: "(v[^"]+)"$/\1/p' "$root/.github/workflows/docs-check.yml")
+# The default must not be a docsync release that an advisory affects
+# (GHSA-cxwv-qqgw-jg57 and GHSA-xx8p-3f46-mvhj: every version below v0.4.0).
+patched=v0.4.0
+if [ "$(printf '%s\n%s\n' "$patched" "$version" | sort -V | head -1)" != "$patched" ]; then
+  echo "FAIL default docsync-version $version is below $patched"; exit 1
+fi
+echo "ok   default docsync-version $version (>= $patched)"
 mkdir -p "$work/bin"
 GOBIN="$work/bin" GOWORK=off go install "github.com/otfabric/docsync@${version}"
 
