@@ -20,7 +20,7 @@
 #     ci:
 #       uses: otfabric/.github/.github/workflows/go-ci.yml@v2
 #       with:
-#         go-versions: '["1.24","1.25","1.26"]'
+#         go-versions: '["1.26","1.27"]'
 #         codecov-name: my-project
 #         # Optional: attribute coverage across packages (matches local
 #         # `go test -coverpkg=...` / make coverage gates).
@@ -37,11 +37,13 @@ on:
         description: >-
           JSON array of Go versions for the test matrix. Versions below the
           go directive of go.mod are dropped, so the matrix starts at the
-          floor the module declares. The lint/coverage job always uses the
+          floor the module declares; when none is left, the matrix is the
+          floor. A go.mod without a go directive, or a value that is not a
+          JSON array, fails the job. The lint/coverage job always uses the
           version from go.mod (minimum 1.23 for golangci-lint v2 compatibility).
         required: false
         type: string
-        default: '["1.23","1.24","1.25","1.26"]'
+        default: '["1.26","1.27"]'
       codecov-name:
         description: >-
           Codecov flag / upload name. Leave empty to skip the Codecov upload
@@ -338,12 +340,25 @@ jobs:
         run: |
           set -euo pipefail
           floor=$(sed -nE 's/^go ([0-9]+\.[0-9]+)(\.[0-9]+)?$/\1/p' go.mod | head -n1)
+          if [ -z "$floor" ]; then
+            echo "::error::go.mod has no go directive, so the test matrix has no floor"
+            exit 1
+          fi
+          if ! jq -e 'type == "array"' <<<"$MATRIX" > /dev/null 2>&1; then
+            echo "::error::go-versions is not a JSON array: $MATRIX"
+            exit 1
+          fi
           versions=$(jq -c --arg floor "$floor" '
             def v: split(".") | map(tonumber);
             map(select((v) >= ($floor | v)))
           ' <<<"$MATRIX")
           if [ "$versions" = "[]" ]; then
             versions=$(jq -cn --arg floor "$floor" '[$floor]')
+          fi
+          # A matrix without a version would run no test at all.
+          if ! jq -e 'length > 0 and all(.[]; type == "string" and length > 0)' <<<"$versions" > /dev/null; then
+            echo "::error::empty test matrix ($versions) from go-versions $MATRIX and go $floor"
+            exit 1
           fi
           echo "versions=$versions" >> "$GITHUB_OUTPUT"
 

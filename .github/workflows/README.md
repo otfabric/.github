@@ -387,7 +387,7 @@ Each workflow's inputs are fully documented with descriptions inside the YAML fi
 
 | Input | Default | Description |
 |-------|---------|-------------|
-| `go-versions` | `["1.23","1.24","1.25","1.26"]` | Go versions for the test matrix; versions below the go directive are dropped |
+| `go-versions` | `["1.26","1.27"]` | Go versions for the test matrix; versions below the go directive are dropped, and the floor is used when none is left; a `go.mod` without a go directive fails |
 | `golangci-lint-version` | `v2.1.6` | Pinned linter version |
 | `module-dir` | `.` | Directory of the Go module |
 | `run-govulncheck` | `true` | Run govulncheck in its own job on stable Go |
