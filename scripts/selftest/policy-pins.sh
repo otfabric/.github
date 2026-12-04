@@ -37,10 +37,27 @@ check() {
 check 1.6 1.6 0
 check 1.7 1.7 0
 check 1.8 1.8 0
+check 1.9 1.9 0
 check none none 0
 # The control: a pin newer than any checker is reported, so the cases above
 # would see one.
 check 1.10 1.10 1
+# The job summary: the Policy job writes `check -format markdown` to
+# $GITHUB_STEP_SUMMARY. From engineering v1.9.1 it shows the pin and every
+# configuration error, so a report-mode run, which exits 0, no longer hides
+# a pin the checker cannot read.
+# summary <fixture> <want grep pattern>
+summary() {
+  "$tmp/bin/otfabric-policy" check -format markdown "$root/testdata/policy-pins/$1" > "$tmp/md" 2> "$tmp/err" || true
+  if grep -qF -- "$2" "$tmp/md"; then
+    echo "ok   $1: job summary shows '$2'"
+  else
+    echo "FAIL $1: job summary lacks '$2'"; cat "$tmp/md"; fail=1
+  fi
+}
+summary 1.9 "Pinned policy 1.9"
+summary 1.10 "Pinned policy 1.10"
+summary 1.10 "**Configuration error:**"
 # This repository's own pin, which go-ci-defaults checks with the default.
 pin=$(sed -nE 's/^policy: "?([0-9.]+)"?$/\1/p' .otfabric/policy.yaml)
 "$tmp/bin/otfabric-policy" check -format json . > "$tmp/out" || { echo "FAIL repository root: exit $?"; fail=1; }
