@@ -385,7 +385,7 @@ jobs:
 | `docsync-version` | `v0.4.0` | Tag of `otfabric/docsync` to run |
 | `mode` | `enforce` | `warn` turns findings into warnings; a docsync error fails in both modes |
 | `run-policy` | `true` | Run `otfabric-policy`, as in `go-ci.yml` |
-| `policy-version` | `v1.13.1` | Tag of `otfabric/engineering` whose `otfabric-policy` to run |
+| `policy-version` | `v1.13.2` | Tag of `otfabric/engineering` whose `otfabric-policy` to run |
 | `timeout-minutes` | `15` | Job timeout |
 
 With the Policy job here, a repository that calls both can set
@@ -408,7 +408,7 @@ Each workflow's inputs are fully documented with descriptions inside the YAML fi
 | `coverage-mode` | `atomic` | `go test -covermode`; `atomic` matches runs with `-race` |
 | `fuzz-time` | `""` | Run every discovered Fuzz target this long, e.g. `10s`; empty = no fuzzing |
 | `run-policy` | `true` | Run `otfabric-policy` in its own job when `.otfabric/policy.yaml` exists |
-| `policy-version` | `v1.13.1` | Tag of `otfabric/engineering` whose `otfabric-policy` to run |
+| `policy-version` | `v1.13.2` | Tag of `otfabric/engineering` whose `otfabric-policy` to run |
 | `test-exclude-regex` | `/example(s)?($\|/)` | Packages to skip during testing; `cmd/` is tested |
 | `coverpkg` | `""` | Optional `-coverpkg` list for merged cross-package coverage (Codecov) |
 | `codecov-name` | `""` | Set to enable Codecov upload |
@@ -429,7 +429,7 @@ The policy job runs at the repository root on stable Go, without a cache, whatev
 
 Fork and Dependabot runs never receive Actions secrets. Any other run without the token has a caller that forgot it, and skipping would turn the gate off unnoticed.
 
-The default `policy-version` of both workflows is `v1.13.1`. A checker evaluates a repository at the policy version it pins, up to its own: `v1.13.1` reads pins up to 1.12, and the Selftest runs it on pins 1.6 to 1.12 and on a repository without `.otfabric/policy.yaml`, and checks that the job summary shows the pin and every configuration error (since v1.9.1). A pin newer than the checker is a configuration error; raise `policy-version` with the pin.
+The default `policy-version` of both workflows is `v1.13.2`. A checker evaluates a repository at the policy version it pins, up to its own: `v1.13.2` reads pins up to 1.12, and the Selftest runs it on pins 1.6 to 1.12 and on a repository without `.otfabric/policy.yaml`, and checks that the job summary shows the pin and every configuration error (since v1.9.1). A pin newer than the checker is a configuration error; raise `policy-version` with the pin.
 
 ### go-package-release.yml
 
