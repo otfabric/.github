@@ -24,11 +24,17 @@
 #   - Added feature X
 #   ---
 #
-# Caller example — new release:
+# Caller example — new release (from v4.0.0 every caller grants all three
+# permissions, at workflow or job level):
+#
+#   permissions:
+#     contents: write
+#     id-token: write
+#     attestations: write
 #
 #   jobs:
 #     release:
-#       uses: otfabric/.github/.github/workflows/go-binary-release.yml@v2
+#       uses: otfabric/.github/.github/workflows/go-binary-release.yml@v4.0.0
 #       with:
 #         bump: patch
 #         binary-name: myapp
@@ -38,9 +44,14 @@
 #
 # Caller example — rebuild assets for existing tag:
 #
+#   permissions:
+#     contents: write
+#     id-token: write
+#     attestations: write
+#
 #   jobs:
 #     rebuild:
-#       uses: otfabric/.github/.github/workflows/go-binary-release.yml@v2
+#       uses: otfabric/.github/.github/workflows/go-binary-release.yml@v4.0.0
 #       with:
 #         bump: none
 #         binary-name: myapp
@@ -51,9 +62,14 @@
 #
 # Caller example — chained after package release (skip redundant tests):
 #
+#   permissions:
+#     contents: write
+#     id-token: write
+#     attestations: write
+#
 #   jobs:
 #     package:
-#       uses: otfabric/.github/.github/workflows/go-package-release.yml@v2
+#       uses: otfabric/.github/.github/workflows/go-package-release.yml@v4.0.0
 #       with:
 #         bump: minor
 #       secrets:
@@ -61,7 +77,7 @@
 #
 #     binary:
 #       needs: package
-#       uses: otfabric/.github/.github/workflows/go-binary-release.yml@v2
+#       uses: otfabric/.github/.github/workflows/go-binary-release.yml@v4.0.0
 #       with:
 #         bump: none
 #         binary-name: myapp
@@ -203,7 +219,8 @@ concurrency:
 
 jobs:
   # ---------------------------------------------------------------------------
-  # Prepare: validate code, resolve version, and build the target matrix.
+  # Prepare: resolve the version, the commit and the target matrix. No module
+  # code runs in this job.
   # ---------------------------------------------------------------------------
   prepare-release:
     name: Prepare
@@ -325,95 +342,6 @@ jobs:
           fi
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
-      - name: Resolve Go version
-        id: go-version
-        shell: bash
-        env:
-          GO_MOD: go.mod
-        run: |
-          set -euo pipefail
-          # The newest patch of the Go minor the module declares (go 1.26.0 -> 1.26,
-          # built with the latest 1.26.x), or of its toolchain line if that is newer.
-          # Building with go.mod's exact version would ship old patch releases.
-          [ -f "$GO_MOD" ] || { echo "::error::$GO_MOD not found"; exit 1; }
-          minor() { sed -nE "s/^$1[[:space:]]+(go)?([0-9]+\.[0-9]+).*/\2/p" "$GO_MOD" | head -1; }
-          go=$(minor go); toolchain=$(minor toolchain)
-          [ -n "$go" ] || { echo "::error::no go directive in $GO_MOD"; exit 1; }
-          version=$(printf '%s\n%s\n' "$go" "$toolchain" | sed '/^$/d' | sort -t. -k1,1n -k2,2n | tail -1)
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "Go $version (latest patch) from $GO_MOD"
-
-      # No cache: a release builds from a clean module cache, never from one
-      # that another run on another ref wrote.
-      - name: Set up Go
-        uses: actions/setup-go@v7
-        with:
-          go-version: ${{ steps.go-version.outputs.version }}
-          check-latest: true
-          cache: false
-
-      # The read token exists only in this step, for private
-      # github.com/otfabric/* modules; nothing from the module runs here.
-      - name: Verify module tidiness and download dependencies
-        shell: bash
-        env:
-          TOKEN: ${{ secrets.OTFABRIC_READ_TOKEN }}
-          RUN_TESTS: ${{ inputs.run-tests }}
-        run: |
-          set -euo pipefail
-          if [ -n "${TOKEN}" ]; then
-            export GIT_CONFIG_COUNT=1
-            export GIT_CONFIG_KEY_0="url.https://x-access-token:${TOKEN}@github.com/otfabric/.insteadOf"
-            export GIT_CONFIG_VALUE_0="https://github.com/otfabric/"
-          fi
-          if [ "$RUN_TESTS" = true ]; then
-            go mod tidy
-            git diff --exit-code
-          fi
-          go mod download
-
-      - name: Verify dependencies
-        shell: bash
-        run: go mod verify
-
-      - name: go vet
-        if: inputs.run-tests && inputs.run-vet
-        shell: bash
-        run: go vet ./...
-
-      - name: Resolve test packages
-        if: inputs.run-tests
-        id: pkgs
-        shell: bash
-        env:
-          EXCLUDE_REGEX: ${{ inputs.test-exclude-regex }}
-        run: |
-          set -euo pipefail
-          mapfile -t pkgs < <(go list ./... | grep -Ev "${EXCLUDE_REGEX}" || true)
-          if [ "${#pkgs[@]}" -eq 0 ]; then
-            echo "::error::No test packages found after exclusion filter"
-            exit 1
-          fi
-          printf 'list=%s\n' "${pkgs[*]}" >> "$GITHUB_OUTPUT"
-
-      - name: Test
-        if: inputs.run-tests
-        shell: bash
-        env:
-          PKGS: ${{ steps.pkgs.outputs.list }}
-        run: |
-          read -ra pkgs <<< "${PKGS}"
-          go test -count=1 -timeout=120s "${pkgs[@]}"
-
-      - name: Race test
-        if: inputs.run-tests
-        shell: bash
-        env:
-          PKGS: ${{ steps.pkgs.outputs.list }}
-        run: |
-          read -ra pkgs <<< "${PKGS}"
-          go test -count=1 -timeout=120s -race "${pkgs[@]}"
-
       - name: Fail if new tag already exists
         if: inputs.bump != 'none'
         shell: bash
@@ -508,11 +436,120 @@ jobs:
           PY
 
   # ---------------------------------------------------------------------------
+  # Validate: module code (go vet, the tests) runs here and only here, in a
+  # read-only job after prepare has fixed the version, the commit and the
+  # matrix, so nothing the module runs can change them.
+  # ---------------------------------------------------------------------------
+  validate:
+    name: Validate
+    needs: prepare-release
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare-release.outputs.commit }}
+          persist-credentials: false
+
+      - name: Resolve Go version
+        id: go-version
+        shell: bash
+        env:
+          GO_MOD: go.mod
+        run: |
+          set -euo pipefail
+          # The newest patch of the Go minor the module declares (go 1.26.0 -> 1.26,
+          # built with the latest 1.26.x), or of its toolchain line if that is newer.
+          # Building with go.mod's exact version would ship old patch releases.
+          [ -f "$GO_MOD" ] || { echo "::error::$GO_MOD not found"; exit 1; }
+          minor() { sed -nE "s/^$1[[:space:]]+(go)?([0-9]+\.[0-9]+).*/\2/p" "$GO_MOD" | head -1; }
+          go=$(minor go); toolchain=$(minor toolchain)
+          [ -n "$go" ] || { echo "::error::no go directive in $GO_MOD"; exit 1; }
+          version=$(printf '%s\n%s\n' "$go" "$toolchain" | sed '/^$/d' | sort -t. -k1,1n -k2,2n | tail -1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Go $version (latest patch) from $GO_MOD"
+
+      # No cache: a release builds from a clean module cache, never from one
+      # that another run on another ref wrote.
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ steps.go-version.outputs.version }}
+          check-latest: true
+          cache: false
+
+      # The read token exists only in this step, for private
+      # github.com/otfabric/* modules; nothing from the module runs here.
+      - name: Verify module tidiness and download dependencies
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.OTFABRIC_READ_TOKEN }}
+          RUN_TESTS: ${{ inputs.run-tests }}
+        run: |
+          set -euo pipefail
+          if [ -n "${TOKEN}" ]; then
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="url.https://x-access-token:${TOKEN}@github.com/otfabric/.insteadOf"
+            export GIT_CONFIG_VALUE_0="https://github.com/otfabric/"
+          fi
+          if [ "$RUN_TESTS" = true ]; then
+            go mod tidy
+            git diff --exit-code
+          fi
+          go mod download
+
+      - name: Verify dependencies
+        shell: bash
+        run: go mod verify
+
+      - name: go vet
+        if: inputs.run-tests && inputs.run-vet
+        shell: bash
+        run: go vet ./...
+
+      - name: Resolve test packages
+        if: inputs.run-tests
+        id: pkgs
+        shell: bash
+        env:
+          EXCLUDE_REGEX: ${{ inputs.test-exclude-regex }}
+        run: |
+          set -euo pipefail
+          mapfile -t pkgs < <(go list ./... | grep -Ev "${EXCLUDE_REGEX}" || true)
+          if [ "${#pkgs[@]}" -eq 0 ]; then
+            echo "::error::No test packages found after exclusion filter"
+            exit 1
+          fi
+          printf 'list=%s\n' "${pkgs[*]}" >> "$GITHUB_OUTPUT"
+
+      - name: Test
+        if: inputs.run-tests
+        shell: bash
+        env:
+          PKGS: ${{ steps.pkgs.outputs.list }}
+        run: |
+          read -ra pkgs <<< "${PKGS}"
+          go test -count=1 -timeout=120s "${pkgs[@]}"
+
+      - name: Race test
+        if: inputs.run-tests
+        shell: bash
+        env:
+          PKGS: ${{ steps.pkgs.outputs.list }}
+        run: |
+          read -ra pkgs <<< "${PKGS}"
+          go test -count=1 -timeout=120s -race "${pkgs[@]}"
+
+  # ---------------------------------------------------------------------------
   # Build: compile the binary for each OS/arch target in parallel.
   # ---------------------------------------------------------------------------
   build-binary:
     name: Build (${{ matrix.label }})
-    needs: prepare-release
+    needs: [prepare-release, validate]
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
@@ -632,6 +669,7 @@ jobs:
     name: Release
     needs:
       - prepare-release
+      - validate
       - build-binary
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
@@ -835,8 +873,10 @@ jobs:
             --target "$SHA" \
             ${FULL_NOTES:+"$FULL_NOTES"}
 
+      # Only notes from RELEASE.md replace the published ones: the fallback
+      # text of a rebuild never overwrites them.
       - name: Update release notes (existing release)
-        if: steps.release_exists.outputs.exists == 'true' && inputs.bump == 'none'
+        if: steps.release_exists.outputs.exists == 'true' && inputs.bump == 'none' && steps.notes.outputs.used_release_md == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -860,8 +900,12 @@ jobs:
           fi
 
       # Without replace-release-assets, an asset the release already has is
-      # kept and the checksums file lists the published bytes: its lines
-      # stay, and lines of the newly uploaded archives are added.
+      # kept. The checksums file lists the published bytes: lines of archives
+      # this run uploads are new, the others keep their published line (from
+      # the published checksums file, else from the published asset), in both
+      # modes. Provenance is attested for the archives built and uploaded by
+      # this run, and for the checksums file only when every line of it is
+      # such an archive.
       - name: Select release assets
         id: publish
         shell: bash
@@ -873,26 +917,32 @@ jobs:
           ARTIFACTS: artifacts
         run: |
           set -euo pipefail
-          publish="$RUNNER_TEMP/publish"
-          rm -rf "$publish"; mkdir -p "$publish"
+          publish="$RUNNER_TEMP/publish"; attest="$RUNNER_TEMP/attest"
+          rm -rf "$publish" "$attest"; mkdir -p "$publish" "$attest"
           sums=$(basename "$CHECKSUMS_FILE")
           existing=$(gh release view "$TAG" --json assets --jq '.assets[].name')
           has() { printf '%s\n' "$existing" | grep -Fxq -- "$1"; }
+          # "<hash>  <name>", with the binary-mode '*' of sha256sum removed.
+          norm() { awk 'NF >= 2 { n = $2; sub(/^\*/, "", n); print $1 "  " n }' "$@"; }
           old="$RUNNER_TEMP/published-checksums.txt"; : > "$old"
-          if [ "$CLOBBER" != true ] && has "$sums"; then
-            gh release download "$TAG" --pattern "$sums" --output "$old" --clobber
+          if has "$sums"; then
+            gh release download "$TAG" --pattern "$sums" --output "$RUNNER_TEMP/published-checksums.raw" --clobber
+            norm "$RUNNER_TEMP/published-checksums.raw" > "$old"
           fi
           lines="$RUNNER_TEMP/checksum-lines.txt"; : > "$lines"
+          built="$RUNNER_TEMP/built-names.txt"; : > "$built"
           kept=0; new=0
           while IFS= read -r -d '' file; do
             name=$(basename "$file")
             if [ "$CLOBBER" = true ] || ! has "$name"; then
               cp "$file" "$publish/$name"
+              cp "$file" "$attest/$name"
               ( cd "$publish" && sha256sum "$name" ) >> "$lines"
+              echo "$name" >> "$built"
               new=$((new + 1))
             else
               echo "::notice::$TAG already has $name: kept (replace-release-assets is false)"
-              line=$(awk -v n="$name" '$2 == n || $2 == "*" n' "$old" | head -1)
+              line=$(awk -v n="$name" '$2 == n' "$old" | head -1)
               if [ -z "$line" ]; then
                 gh release download "$TAG" --pattern "$name" --dir "$RUNNER_TEMP/published" --clobber
                 line=$(cd "$RUNNER_TEMP/published" && sha256sum "$name")
@@ -903,28 +953,35 @@ jobs:
           done < <(find "$ARTIFACTS" -type f \( -name '*.tar.gz' -o -name '*.zip' \) -print0 | sort -z)
           # Lines of published assets this run did not build stay as they are.
           awk 'NR == FNR { seen[$2] = 1; next } !($2 in seen)' "$lines" "$old" >> "$lines"
-          sort -k2,2 "$lines" > "$publish/$sums"
+          sort -k2,2 -u "$lines" > "$publish/$sums"
           replace_sums=false
-          if [ "$CLOBBER" = true ] || ! has "$sums"; then
+          if ! has "$sums"; then
             :
-          elif cmp -s <(sort -k2,2 "$old") "$publish/$sums"; then
+          elif cmp -s <(sort -k2,2 -u "$old") "$publish/$sums"; then
             rm "$publish/$sums"
           else
             replace_sums=true
+          fi
+          if [ -f "$publish/$sums" ] && [ -s "$built" ] && awk 'NR == FNR { b[$1] = 1; next } !($2 in b) { exit 1 }' "$built" "$publish/$sums"; then
+            cp "$publish/$sums" "$attest/$sums"
+          elif [ -f "$publish/$sums" ]; then
+            echo "::notice::$sums lists assets this run did not build: it is uploaded without provenance"
           fi
           echo "Archives to upload: $new; kept: $kept"
           ls -l "$publish"
           {
             echo "dir=$publish"
+            echo "attest_dir=$attest"
             echo "count=$(find "$publish" -type f | wc -l | tr -d ' ')"
+            echo "attest_count=$(find "$attest" -type f | wc -l | tr -d ' ')"
             echo "replace_checksums=$replace_sums"
           } >> "$GITHUB_OUTPUT"
 
       - name: Attest build provenance
-        if: inputs.attest-build-provenance && steps.publish.outputs.count != '0'
+        if: inputs.attest-build-provenance && steps.publish.outputs.attest_count != '0'
         uses: actions/attest-build-provenance@v4
         with:
-          subject-path: ${{ steps.publish.outputs.dir }}/*
+          subject-path: ${{ steps.publish.outputs.attest_dir }}/*
 
       - name: Upload release assets
         shell: bash

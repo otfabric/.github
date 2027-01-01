@@ -144,7 +144,9 @@ jobs:
             exit 0
           fi
           [ -n "$TOKEN" ] || { echo "::error::OTFABRIC_READ_TOKEN is empty"; exit 1; }
-          git config --global url."https://x-access-token:${TOKEN}@github.com/otfabric/engineering".insteadOf "https://github.com/otfabric/engineering"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="url.https://x-access-token:${TOKEN}@github.com/otfabric/engineering.insteadOf"
+          export GIT_CONFIG_VALUE_0="https://github.com/otfabric/engineering"
           scripts/selftest/policy-pins.sh
 
   docs-check-modes:

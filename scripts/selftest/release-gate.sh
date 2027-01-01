@@ -432,9 +432,19 @@ for s in order[4:]:
     if re.search(r"always\(\)|failure\(\)|cancelled\(\)", step_if[s]):
         problems.append(f"{s} runs after a failed step ({step_if[s]})")
 head = job.split("\n    steps:\n", 1)[0]
-gate_if = "    if: ${{ !cancelled() && (needs.consumers.result == 'success' || needs.consumers.result == 'skipped') }}"
-if "\n    needs: consumers\n" not in head or gate_if not in head.split("\n"):
-    problems.append("release-package does not wait for, or ignores, the consumer job")
+gate_if = "    if: ${{ !cancelled() && needs.validate.result == 'success' && (needs.consumers.result == 'success' || needs.consumers.result == 'skipped') }}"
+if "\n    needs: [consumers, validate]\n" not in head or gate_if not in head.split("\n"):
+    problems.append("release-package does not wait for, or ignores, the consumer or validate job")
+# Module code runs only in the read-only validate job.
+for cmd in ("go test", "go vet", "go mod tidy"):
+    if cmd in job:
+        problems.append(f"release-package runs {cmd}")
+validate = text.split("\n  validate:\n", 1)[1].split("\n  release-package:\n", 1)[0]
+if "    permissions:\n      contents: read\n" not in validate or "contents: write" in validate:
+    problems.append("validate is not read-only")
+for cmd in ("go test", "go vet"):
+    if cmd not in validate:
+        problems.append(f"validate does not run {cmd}")
 if not re.search(r"^      gorelease-version:\n(?:        .*\n)*?        default: v\d+\.\d+\.\d+-\d{14}-[0-9a-f]{12}$", text, re.M):
     problems.append("gorelease-version default is not an exact pseudo-version")
 for p in problems:

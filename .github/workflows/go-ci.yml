@@ -598,13 +598,6 @@ jobs:
           go-version: stable
           cache: false
 
-      - name: Configure private module access
-        if: steps.gate.outputs.run == 'true'
-        shell: bash
-        env:
-          TOKEN: ${{ secrets.OTFABRIC_READ_TOKEN }}
-        run: git config --global url."https://x-access-token:${TOKEN}@github.com/otfabric/engineering".insteadOf "https://github.com/otfabric/engineering"
-
       # Exit codes do not depend on the format, so one run gives the log, the
       # summary and the verdict. Whether findings block is up to the mode in
       # .otfabric/policy.yaml.
@@ -615,6 +608,13 @@ jobs:
           GOWORK: "off"
           GOPRIVATE: github.com/otfabric/engineering
           VERSION: ${{ inputs.policy-version }}
+          TOKEN: ${{ secrets.OTFABRIC_READ_TOKEN }}
         run: |
           set -euo pipefail
+          # The read token only in this step, for otfabric/engineering.
+          if [ -n "${TOKEN:-}" ]; then
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="url.https://x-access-token:${TOKEN}@github.com/otfabric/engineering.insteadOf"
+            export GIT_CONFIG_VALUE_0="https://github.com/otfabric/engineering"
+          fi
           go run "github.com/otfabric/engineering/cmd/otfabric-policy@${VERSION}" check -format markdown . | tee -a "$GITHUB_STEP_SUMMARY"

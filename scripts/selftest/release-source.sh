@@ -10,9 +10,14 @@
 # - "Select release assets" keeps published assets unless
 #   replace-release-assets is true, and the checksums file then lists the
 #   published bytes; "Upload release assets" replaces only what it must.
-# - The workflows keep the hardening: least-privilege permissions, the read
-#   token only in env of download steps and scoped to github.com/otfabric/,
-#   no step output interpolated into a script, no module cache in a release.
+# - Provenance is attested only for what the run built and uploads; the
+#   checksums file keeps lines of assets not rebuilt, also when replacing,
+#   and reads sha256sum's binary-mode lines.
+# - The workflows keep the hardening: least-privilege permissions, module
+#   code only in read-only jobs, no token in the global git config, the read
+#   token only in env of fetching steps and scoped to github.com/otfabric/,
+#   no step output interpolated into a script, no module cache in a release,
+#   and fallback notes never overwrite published ones.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -156,6 +161,9 @@ assets() {
     case "$f" in
       checksums) printf '%s\n' "$(cd "$d/release" && echo published-a > app-1.0.0-a.tar.gz && sha256sum app-1.0.0-a.tar.gz)" \
                    "$(cd "$d/release" && echo published-c > app-1.0.0-c.tar.gz && sha256sum app-1.0.0-c.tar.gz)" > "$d/release/app-1.0.0-checksums.txt" ;;
+      # The same, in sha256sum's binary mode: "<hash> *<name>".
+      checksums-star) printf '%s\n' "$(cd "$d/release" && echo published-a > app-1.0.0-a.tar.gz && sha256sum app-1.0.0-a.tar.gz | sed 's/  / */')" \
+                   "$(cd "$d/release" && echo published-c > app-1.0.0-c.tar.gz && sha256sum app-1.0.0-c.tar.gz | sed 's/  / */')" > "$d/release/app-1.0.0-checksums.txt" ;;
       *) echo "published-$f" > "$d/release/$f" ;;
     esac
   done
@@ -170,6 +178,13 @@ assets() {
       CHECKSUMS_FILE="$d/tmp/app-1.0.0-checksums.txt" REPLACE_CHECKSUMS="$replace" bash -e "$steps/upload.sh" ) >> "$d/out" 2>&1 \
     || { bad "$c: upload failed"; cat "$d/out"; }
   published="$d/release"; uploaded="$d/log"; sums="$dir/app-1.0.0-checksums.txt"; count=$(sed -n 's/^count=//p' "$d/output")
+  local adir; adir=$(sed -n 's/^attest_dir=//p' "$d/output")
+  attested=none
+  if [ -n "$adir" ]; then attested=$(ls "$adir" | tr '\n' ';'); fi
+}
+# The subjects of the provenance: only what this run built and uploads.
+expect_attest() { # case want
+  [ "$attested" = "$2" ] && ok "$1: attests '$attested'" || bad "$1: attests '$attested', want '$2'"
 }
 uploads() { sed -E 's#^upload [^ ]*/##' "$uploaded" | sort | tr '\n' ';'; }
 expect() { # case want-uploads
@@ -179,12 +194,20 @@ expect() { # case want-uploads
 
 assets new false
 expect new "app-1.0.0-a.tar.gz;app-1.0.0-b.zip;app-1.0.0-checksums.txt;"
+expect_attest new "app-1.0.0-a.tar.gz;app-1.0.0-b.zip;app-1.0.0-checksums.txt;"
 
 assets missing-one false app-1.0.0-a.tar.gz checksums
 expect missing-one "app-1.0.0-b.zip;app-1.0.0-checksums.txt --clobber;"
 want=$(printf '%s\n%s\n%s\n' "$(sha "$published/app-1.0.0-a.tar.gz")" "$(cd "$work/assets/missing-one/artifacts/x" && sha256sum app-1.0.0-b.zip)" "$(sha "$published/app-1.0.0-c.tar.gz")")
 [ "$(cat "$sums")" = "$want" ] && ok "missing-one: checksums keep the published lines and add the new archive" \
   || { bad "missing-one: checksums"; cat "$sums"; echo "want:"; echo "$want"; }
+expect_attest missing-one "app-1.0.0-b.zip;"
+
+# Binary-mode lines of the published checksums are the same assets.
+assets star false app-1.0.0-a.tar.gz checksums-star
+expect star "app-1.0.0-b.zip;app-1.0.0-checksums.txt --clobber;"
+[ "$(cat "$sums")" = "$want" ] && ok "star: '*name' lines are read as the same asset, no duplicates" \
+  || { bad "star: checksums"; cat "$sums"; echo "want:"; echo "$want"; }
 
 assets no-checksum-line false app-1.0.0-a.tar.gz
 expect no-checksum-line "app-1.0.0-b.zip;app-1.0.0-checksums.txt;"
@@ -193,9 +216,15 @@ grep -qF "$(sha "$published/app-1.0.0-a.tar.gz")" "$sums" && ok "no-checksum-lin
 
 assets complete false app-1.0.0-a.tar.gz app-1.0.0-b.zip
 expect complete "app-1.0.0-checksums.txt;"
+expect_attest complete ""
 
 assets replace true app-1.0.0-a.tar.gz checksums
 expect replace "app-1.0.0-a.tar.gz --clobber;app-1.0.0-b.zip --clobber;app-1.0.0-checksums.txt --clobber;"
+grep -qF "$(sha "$published/app-1.0.0-c.tar.gz")" "$sums" && ok "replace: the line of an asset not rebuilt stays" \
+  || { bad "replace: the line of app-1.0.0-c.tar.gz is lost"; cat "$sums"; }
+grep -qF "$(cd "$work/assets/replace/artifacts/x" && sha256sum app-1.0.0-a.tar.gz)" "$sums" && ok "replace: a rebuilt asset gets its new line" \
+  || { bad "replace: app-1.0.0-a.tar.gz keeps its old line"; cat "$sums"; }
+expect_attest replace "app-1.0.0-a.tar.gz;app-1.0.0-b.zip;"
 
 # --- static: permissions, token, interpolation, cache ----------------------------
 if python3 - "$root/.github/workflows" <<'EOF'; then
@@ -208,13 +237,13 @@ def job(text, name):
 for wf in sorted(d.glob("*.yml")):
     text = wf.read_text()
     for line in text.splitlines():
-        if "steps.pkgs.outputs" in line and not re.fullmatch(r" +[A-Z_]+: \$\{\{ steps\.pkgs\.outputs\.list \}\}", line):
+        if "steps.pkgs.outputs" in line and not re.fullmatch(r" +[A-Za-z_]+: \$\{\{ steps\.pkgs\.outputs\.list \}\}", line):
             problems.append(f"{wf.name}: the package list is used outside env: {line.strip()}")
     if re.search(r'insteadOf "https://github.com/"|GIT_CONFIG_VALUE_0="https://github.com/"$', text, re.M):
         problems.append(f"{wf.name}: the read token rewrites all of github.com/")
-    if wf.name in ("go-ci.yml", "go-package-release.yml", "go-binary-release.yml"):
-        if re.search(r"git config --global url\.\"https://x-access-token:\$\{TOKEN\}@github\.com/otfabric/\"", text):
-            problems.append(f"{wf.name}: the read token is written to the global git config")
+    for line in text.splitlines():
+        if "git config --global" in line and ("TOKEN" in line or "x-access-token" in line):
+            problems.append(f"{wf.name}: a token is written to the global git config")
 top = lambda t: re.search(r"^permissions:\n((?:  .*\n)+)", t, re.M).group(1)
 ci = (d / "go-ci.yml").read_text()
 if "id-token" in top(ci):
@@ -231,7 +260,23 @@ for p in ("contents: write", "id-token: write", "attestations: write"):
 for j in ("prepare-release", "build-binary"):
     if "contents: write" in job(binr, j):
         problems.append(f"go-binary-release.yml: {j} can write")
-for j in ("build-binary", "release-binary"):
+# Module code runs only in the read-only validate job, after prepare fixed
+# the version, the commit and the matrix.
+prep = job(binr, "prepare-release")
+for cmd in ("go test", "go vet", "go mod", "go build"):
+    if cmd in prep:
+        problems.append(f"go-binary-release.yml: prepare-release runs {cmd}")
+val = job(binr, "validate")
+if "permissions:\n      contents: read\n" not in val or "write" in val:
+    problems.append("go-binary-release.yml: validate is not read-only")
+if "go test" not in val:
+    problems.append("go-binary-release.yml: validate does not run the tests")
+if "needs: [prepare-release, validate]" not in job(binr, "build-binary") or "      - validate\n" not in rel:
+    problems.append("go-binary-release.yml: build or release does not wait for validate")
+m = re.search(r"- name: Update release notes \(existing release\)\n        if: (.+)", binr)
+if not m or "steps.notes.outputs.used_release_md == 'true'" not in m.group(1):
+    problems.append("go-binary-release.yml: fallback notes can overwrite published notes")
+for j in ("validate", "build-binary", "release-binary"):
     if "ref: ${{ needs.prepare-release.outputs.commit }}" not in job(binr, j):
         problems.append(f"go-binary-release.yml: {j} does not check out the release commit")
 if "github.sha" in rel or "github.sha" in job(binr, "build-binary"):

@@ -4,11 +4,11 @@ Shared [reusable workflows](https://docs.github.com/en/actions/sharing-automatio
 
 The `OTFABRIC_READ_TOKEN` secret gives access to private `github.com/otfabric/*` modules. In `go-ci.yml` it is needed when a module has private dependencies, and by the policy job when `.otfabric/policy.yaml` exists. The token must be able to read `otfabric/engineering`.
 
-**Permissions.** The organisation's default `GITHUB_TOKEN` is read-only, and a caller must grant at least what a called workflow requests, or the run fails at startup with no job started. Grant `contents: read` and `id-token: write` for `go-ci.yml` (Codecov OIDC, used by the *Lint & Coverage* job only), `contents: read` for `docs-check.yml` and `pr-changes.yml`, `contents: write` for `go-package-release.yml`, and `contents: write`, `id-token: write` and `attestations: write` for `go-binary-release.yml` (build provenance; from v3.11.0). Inside the workflows every job gets only what it needs: the jobs that run module code (tests, vet, lint, fuzz) can only read.
+**Permissions.** The organisation's default `GITHUB_TOKEN` is read-only, and a caller must grant at least what a called workflow requests, or the run fails at startup with no job started. Grant `contents: read` and `id-token: write` for `go-ci.yml` (Codecov OIDC, used by the *Lint & Coverage* job only), `contents: read` for `docs-check.yml` and `pr-changes.yml`, `contents: write` for `go-package-release.yml`, and `contents: write`, `id-token: write` and `attestations: write` for `go-binary-release.yml` (build provenance; from **v4.0.0**, a breaking change for binary-release callers: see Versions). Inside the workflows every job gets only what it needs: the jobs that run module code (tests, vet, lint, fuzz) can only read, and in the release workflows that code runs only in a read-only *Validate* job, never in a job that holds a write token.
 
-**Tokens.** `OTFABRIC_READ_TOKEN` is never written to the git configuration of a job. It is given, through `GIT_CONFIG_*` environment variables and for `https://github.com/otfabric/` only, to the steps that download modules (`go mod tidy`, `go mod download`, and `gorelease`, which downloads the base version); tests, vet, lint, fuzzing, govulncheck and builds run without it. The release jobs check out without persisted credentials, and the `GITHUB_TOKEN` is passed to the steps that push tags and call `gh`. The release workflows build without the Go module cache.
+**Tokens.** `OTFABRIC_READ_TOKEN` is never written to the git configuration of a job. It is given, through `GIT_CONFIG_*` environment variables, to the steps that fetch: for `https://github.com/otfabric/` to the steps that download modules (`go mod tidy`, `go mod download`, `gorelease`, which downloads the base version, and docsync, which loads the module without running it), and for `https://github.com/otfabric/engineering` to the `otfabric-policy` step. Tests, vet, lint, fuzzing, govulncheck and builds run without it. The release jobs check out without persisted credentials, and the `GITHUB_TOKEN` is passed to the steps that push tags and call `gh`. The release workflows build without the Go module cache.
 
-**Versions.** `v3` turns on govulncheck, tests `cmd/`, uses atomic coverage and starts the matrix at the go directive. `v2` and `v2.1.0` were moved to the same commit by the maintainer on 2026-10-30, so they have these defaults too.
+**Versions.** `v4` (from v4.0.0) is breaking for `go-binary-release.yml` callers: they grant `contents: write`, `id-token: write` and `attestations: write` (build provenance), or the run fails at startup; and `replace-release-assets` defaults to `false`. Move a caller to `@v4.0.0` together with those permissions. The floating `v3` tag stays on v3.x: moving it to a v4 commit would break every binary-release caller at once. The other workflows behave the same in v3 and v4, apart from the defaults listed in the v4.0.0 notes. `v3` turns on govulncheck, tests `cmd/`, uses atomic coverage and starts the matrix at the go directive. `v2` and `v2.1.0` were moved to the same commit by the maintainer on 2026-10-30, so they have these defaults too.
 
 **Selftest.** [`selftest.yml`](selftest.yml) tests these workflows on the fixtures in `testdata/` on every change. Add a case when you change behaviour.
 
@@ -88,9 +88,14 @@ on:
         type: choice
         options: [patch, minor, major]
 
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
 jobs:
   release:
-    uses: otfabric/.github/.github/workflows/go-binary-release.yml@v2
+    uses: otfabric/.github/.github/workflows/go-binary-release.yml@v4.0.0
     with:
       bump: ${{ inputs.bump }}
       binary-name: myapp
@@ -114,9 +119,14 @@ on:
         type: choice
         options: [patch, minor, major]
 
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
 jobs:
   package:
-    uses: otfabric/.github/.github/workflows/go-package-release.yml@v2
+    uses: otfabric/.github/.github/workflows/go-package-release.yml@v4.0.0
     with:
       bump: ${{ inputs.bump }}
     secrets:
@@ -124,7 +134,7 @@ jobs:
 
   binary:
     needs: package
-    uses: otfabric/.github/.github/workflows/go-binary-release.yml@v2
+    uses: otfabric/.github/.github/workflows/go-binary-release.yml@v4.0.0
     with:
       bump: none
       binary-name: myapp
@@ -446,12 +456,14 @@ The default `policy-version` of both workflows is `v1.13.1`. A checker evaluates
 | `ldflags` | `""` | Build ldflags with `${VERSION}`, `${TAG}`, `${COMMIT}`, `${BUILD_DATE}` substitution |
 | `run-tests` | `true` | Disable when chaining after package release |
 | `cgo-enabled` | `false` | Enable CGO for compilation |
-| `replace-release-assets` | `false` | Replace assets the release already has; when `false` they are kept and only missing ones are uploaded (`true` before v3.11.0) |
+| `replace-release-assets` | `false` | Replace assets the release already has; when `false` they are kept and only missing ones are uploaded (`true` before v4.0.0) |
 | `attest-build-provenance` | `true` | Attest build provenance of the uploaded archives and the checksums file |
 
-**What a binary release builds.** A new release (`patch`, `minor`, `major`) runs from the default branch, `refs/heads/<default>` (a tag with the branch's name is refused), and builds the run's commit, which the new tag points at. `bump: none` takes the latest existing semver tag and builds that tag's own commit in every job, whatever ref the run is on, so the assets of a published release always come from the tagged source. It uploads what the release lacks: with `replace-release-assets: false` an asset the release already has is kept, and the checksums file keeps its lines and gets those of the new archives (the lines of kept assets come from the published checksums file, or from the published asset). `BUILD_DATE` is the commit date in UTC, so a rebuild of the same commit gets the same date.
+**What a binary release builds.** A new release (`patch`, `minor`, `major`) runs from the default branch, `refs/heads/<default>` (a tag with the branch's name is refused), and builds the run's commit, which the new tag points at. `bump: none` takes the latest existing semver tag and builds that tag's own commit in every job, whatever ref the run is on, so the assets of a published release always come from the tagged source. It uploads what the release lacks: with `replace-release-assets: false` an asset the release already has is kept, and the checksums file keeps its lines and gets those of the new archives (the lines of kept assets come from the published checksums file, or from the published asset). `BUILD_DATE` is the commit date in UTC, so a rebuild of the same commit gets the same date. A rebuild whose tag has no RELEASE.md section leaves the published title and notes as they are.
 
-**Build provenance.** The release job attests every archive it uploads and the checksums file with [`actions/attest-build-provenance`](https://github.com/actions/attest-build-provenance). Verify an archive with `gh attestation verify <file> -R <owner>/<repo>`. Private repositories need a plan with artifact attestations, or `attest-build-provenance: false`.
+**Jobs of the release workflows.** From v4.0.0 both release workflows have a read-only *Validate* job, where module code (`go vet`, the tests) runs. In `go-binary-release.yml`, *Prepare* fixes the version, the commit and the target matrix without running module code, and *Validate* checks out that commit; the builds and *Release* wait for it. In `go-package-release.yml`, *Validate* runs beside *Consumers*, and *Release* (same job id `release-package` and name) runs only after both, with no module code: it downloads the dependencies, runs gorelease, tags and publishes. A ruleset or caller that refers to these check names sees the new *Validate* check.
+
+**Build provenance.** The release job attests every archive this run built and uploads, and the checksums file when every line of it is such an archive, with [`actions/attest-build-provenance`](https://github.com/actions/attest-build-provenance). Verify an archive with `gh attestation verify <file> -R <owner>/<repo>`. Private repositories need a plan with artifact attestations, or `attest-build-provenance: false`.
 
 ## Workflow outputs
 
@@ -468,6 +480,6 @@ Both release workflows expose outputs for downstream chaining:
 
 | Secret | Scope | Purpose |
 |--------|-------|---------|
-| `OTFABRIC_READ_TOKEN` | All workflows | PAT with read access to private `github.com/otfabric/*` modules, including `otfabric/engineering`. Optional in the release workflows from v3.11.0, for modules without private dependencies |
+| `OTFABRIC_READ_TOKEN` | All workflows | PAT with read access to private `github.com/otfabric/*` modules, including `otfabric/engineering`. Optional in the release workflows from v4.0.0, for modules without private dependencies |
 
 The workflows also use the automatic `GITHUB_TOKEN` for creating releases and uploading assets. No additional configuration is needed for that.

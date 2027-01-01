@@ -118,22 +118,23 @@ jobs:
           cache-dependency-path: |
             ${{ inputs.module-dir }}/go.sum
 
-      - name: Configure private module access
-        shell: bash
-        env:
-          TOKEN: ${{ secrets.OTFABRIC_READ_TOKEN }}
-        run: |
-          if [ -n "${TOKEN}" ]; then
-            git config --global url."https://x-access-token:${TOKEN}@github.com/otfabric/".insteadOf "https://github.com/otfabric/"
-          fi
-
       # Installed, not run with go run, which turns every exit code into 1.
       - name: Install docsync
         shell: bash
         env:
           GOWORK: "off"
           VERSION: ${{ inputs.docsync-version }}
-        run: GOBIN="$RUNNER_TEMP/bin" go install "github.com/otfabric/docsync@${VERSION}"
+          TOKEN: ${{ secrets.OTFABRIC_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          # The read token only for github.com/otfabric/ modules; docsync
+          # loads the module but runs none of its code.
+          if [ -n "${TOKEN:-}" ]; then
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="url.https://x-access-token:${TOKEN}@github.com/otfabric/.insteadOf"
+            export GIT_CONFIG_VALUE_0="https://github.com/otfabric/"
+          fi
+          GOBIN="$RUNNER_TEMP/bin" go install "github.com/otfabric/docsync@${VERSION}"
 
       # One run gives the annotations and the summary, so the module is loaded
       # once. Exit code 1 means findings, 2 and above an error of docsync or
@@ -144,8 +145,16 @@ jobs:
           GOWORK: "off"
           VERSION: ${{ inputs.docsync-version }}
           MODE: ${{ inputs.mode }}
+          TOKEN: ${{ secrets.OTFABRIC_READ_TOKEN }}
         run: |
           set +e -uo pipefail
+          # The read token only for github.com/otfabric/ modules; docsync
+          # loads the module but runs none of its code.
+          if [ -n "${TOKEN:-}" ]; then
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="url.https://x-access-token:${TOKEN}@github.com/otfabric/.insteadOf"
+            export GIT_CONFIG_VALUE_0="https://github.com/otfabric/"
+          fi
           case "$MODE" in enforce|warn) ;; *) echo "::error::mode must be enforce or warn, not '$MODE'"; exit 2 ;; esac
           "$RUNNER_TEMP/bin/docsync" check --format github . > "$RUNNER_TEMP/docsync.txt"
           code=$?
@@ -220,13 +229,6 @@ jobs:
           go-version: stable
           cache: false
 
-      - name: Configure private module access
-        if: steps.gate.outputs.run == 'true'
-        shell: bash
-        env:
-          TOKEN: ${{ secrets.OTFABRIC_READ_TOKEN }}
-        run: git config --global url."https://x-access-token:${TOKEN}@github.com/otfabric/engineering".insteadOf "https://github.com/otfabric/engineering"
-
       - name: otfabric-policy
         if: steps.gate.outputs.run == 'true'
         shell: bash
@@ -234,6 +236,13 @@ jobs:
           GOWORK: "off"
           GOPRIVATE: github.com/otfabric/engineering
           VERSION: ${{ inputs.policy-version }}
+          TOKEN: ${{ secrets.OTFABRIC_READ_TOKEN }}
         run: |
           set -euo pipefail
+          # The read token only in this step, for otfabric/engineering.
+          if [ -n "${TOKEN:-}" ]; then
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="url.https://x-access-token:${TOKEN}@github.com/otfabric/engineering.insteadOf"
+            export GIT_CONFIG_VALUE_0="https://github.com/otfabric/engineering"
+          fi
           go run "github.com/otfabric/engineering/cmd/otfabric-policy@${VERSION}" check -format markdown . | tee -a "$GITHUB_STEP_SUMMARY"
