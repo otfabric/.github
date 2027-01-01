@@ -121,7 +121,7 @@ jobs:
       - run: scripts/selftest/policy.sh
 
   # The default policy-version reads the pins of the organisation's
-  # repositories (1.6 to 1.8), one without .otfabric/policy.yaml, and this
+  # repositories (1.6 to 1.12), one without .otfabric/policy.yaml, and this
   # repository's own. The real checker needs the token, which a pull request
   # from a fork does not get: there the case is skipped, with a notice.
   policy-pins:
@@ -190,6 +190,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: scripts/selftest/go-version.sh
+
+  # What the release workflows build and publish: the default-branch check on
+  # the full ref, bump=none from the tag's commit, BUILD_DATE, assets kept
+  # unless replaced, and the permissions and token scope of the workflows.
+  release-source:
+    name: Release source and assets
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/selftest/release-source.sh
 
   # pr-changes.yml: the classifier step on synthetic pull requests.
   pr-changes-cases:
