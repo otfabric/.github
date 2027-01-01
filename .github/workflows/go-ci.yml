@@ -130,7 +130,7 @@ on:
           evaluates a repository at the policy version it pins, up to its own.
         required: false
         type: string
-        default: "v1.13.1"
+        default: "v1.13.2"
     secrets:
       OTFABRIC_READ_TOKEN:
         description: >-
