@@ -128,8 +128,11 @@ on:
         value: ${{ jobs.release-package.outputs.api_result }}
     secrets:
       OTFABRIC_READ_TOKEN:
-        description: "PAT with read access to private github.com/otfabric/* modules."
-        required: true
+        description: >-
+          PAT with read access to private github.com/otfabric/* modules. Only
+          the steps that download modules (and gorelease) get it. Optional: a
+          module without private dependencies needs none.
+        required: false
 
 permissions:
   contents: read
@@ -182,8 +185,8 @@ jobs:
           # consumers.txt: n|repository|dir|revision|requires|state.
           if [ -n "$TOKEN" ]; then
             export GIT_CONFIG_COUNT=1
-            export GIT_CONFIG_KEY_0="url.https://x-access-token:${TOKEN}@github.com/.insteadOf"
-            export GIT_CONFIG_VALUE_0="https://github.com/"
+            export GIT_CONFIG_KEY_0="url.https://x-access-token:${TOKEN}@github.com/otfabric/.insteadOf"
+            export GIT_CONFIG_VALUE_0="https://github.com/otfabric/"
           fi
           dir="${MODULE_DIR#./}"; dir="${dir%/}"; [ -n "$dir" ] || dir=.
           cand="$CANDIDATE/$dir"
@@ -303,14 +306,109 @@ jobs:
           path: ${{ runner.temp }}/consumer-results.jsonl
           if-no-files-found: ignore
 
-  release-package:
-    name: Release
-    needs: consumers
-    # Runs when the consumer job passed or was not requested; never after a
-    # consumer failure.
-    if: ${{ !cancelled() && (needs.consumers.result == 'success' || needs.consumers.result == 'skipped') }}
+  # Module code (go vet, the tests) runs here and only here: this job can only
+  # read, its checkout keeps no credentials, and the read token exists only in
+  # the step that downloads modules. The release job, which can write, runs
+  # no module code.
+  validate:
+    name: Validate
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ${{ inputs.module-dir }}
+    outputs:
+      packages: ${{ steps.pkgs.outputs.list }}
+      vet: ${{ steps.vet.outcome }}
+      test: ${{ steps.test.outcome }}
+      race: ${{ steps.race.outcome }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # No cache: a release builds from a clean module cache, never from one
+      # that another run on another ref wrote.
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: ${{ inputs.module-dir }}/go.mod
+          cache: false
+
+      # The read token exists only in this step, for private
+      # github.com/otfabric/* modules; nothing from the module runs here.
+      - name: Verify module tidiness and download dependencies
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.OTFABRIC_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -n "${TOKEN}" ]; then
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="url.https://x-access-token:${TOKEN}@github.com/otfabric/.insteadOf"
+            export GIT_CONFIG_VALUE_0="https://github.com/otfabric/"
+          fi
+          go mod tidy
+          git diff --exit-code
+          go mod download
+
+      - name: Verify dependencies
+        shell: bash
+        run: go mod verify
+
+      - name: go vet
+        id: vet
+        if: inputs.run-vet
+        shell: bash
+        run: go vet ./...
+
+      - name: Resolve test packages
+        id: pkgs
+        shell: bash
+        env:
+          EXCLUDE_REGEX: ${{ inputs.test-exclude-regex }}
+        run: |
+          set -euo pipefail
+          mapfile -t pkgs < <(go list ./... | grep -Ev "${EXCLUDE_REGEX}" || true)
+          if [ "${#pkgs[@]}" -eq 0 ]; then
+            echo "::error::No test packages found after exclusion filter"
+            exit 1
+          fi
+          printf 'list=%s\n' "${pkgs[*]}" >> "$GITHUB_OUTPUT"
+
+      - name: Test
+        id: test
+        shell: bash
+        env:
+          PKGS: ${{ steps.pkgs.outputs.list }}
+        run: |
+          read -ra pkgs <<< "${PKGS}"
+          go test -count=1 -timeout=120s "${pkgs[@]}"
+
+      - name: Race test
+        id: race
+        shell: bash
+        env:
+          PKGS: ${{ steps.pkgs.outputs.list }}
+        run: |
+          read -ra pkgs <<< "${PKGS}"
+          go test -count=1 -timeout=120s -race "${pkgs[@]}"
+
+  release-package:
+    name: Release
+    needs: [consumers, validate]
+    # Runs when validation passed and the consumer job passed or was not
+    # requested; never after a failure of either.
+    if: ${{ !cancelled() && needs.validate.result == 'success' && (needs.consumers.result == 'success' || needs.consumers.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    # No module code runs in this job (validate ran it): the checkout keeps no
+    # credentials, the write token is given to the tag pushes only, and the
+    # read token to the steps that download modules.
     permissions:
       contents: write
     defaults:
@@ -328,17 +426,19 @@ jobs:
         with:
           fetch-depth: 0
           fetch-tags: true
+          persist-credentials: false
 
+      # The full ref: a tag with the name of the default branch is not it.
       - name: Verify default branch
         shell: bash
         working-directory: .
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          CURRENT_REF: ${{ github.ref_name }}
+          CURRENT_REF: ${{ github.ref }}
         run: |
           set -euo pipefail
-          if [ "$CURRENT_REF" != "$DEFAULT_BRANCH" ]; then
-            echo "::error::Releases are only allowed from the default branch ($DEFAULT_BRANCH). Current: $CURRENT_REF."
+          if [ "$CURRENT_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "::error::Releases are only allowed from the default branch (refs/heads/$DEFAULT_BRANCH). Current: $CURRENT_REF."
             exit 1
           fi
 
@@ -405,65 +505,33 @@ jobs:
             echo "go=$(go env GOVERSION)"
           } >> "$GITHUB_OUTPUT"
 
+      # No cache: a release builds from a clean module cache, never from one
+      # that another run on another ref wrote.
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
           go-version-file: ${{ inputs.module-dir }}/go.mod
-          cache: true
-          cache-dependency-path: |
-            ${{ inputs.module-dir }}/go.sum
-            **/go.sum
+          cache: false
 
-      - name: Configure private module access
+      # gorelease loads the module and its dependencies. The read token exists
+      # only in this step and in API compatibility; nothing from the module
+      # runs in this job.
+      - name: Download dependencies
         shell: bash
         env:
           TOKEN: ${{ secrets.OTFABRIC_READ_TOKEN }}
         run: |
-          git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
-
-      - name: Verify module tidiness
-        shell: bash
-        run: |
-          go mod tidy
-          git diff --exit-code
-
-      - name: Download dependencies
-        shell: bash
-        run: go mod download
+          set -euo pipefail
+          if [ -n "${TOKEN}" ]; then
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="url.https://x-access-token:${TOKEN}@github.com/otfabric/.insteadOf"
+            export GIT_CONFIG_VALUE_0="https://github.com/otfabric/"
+          fi
+          go mod download
 
       - name: Verify dependencies
         shell: bash
         run: go mod verify
-
-      - name: go vet
-        id: vet
-        if: inputs.run-vet
-        shell: bash
-        run: go vet ./...
-
-      - name: Resolve test packages
-        id: pkgs
-        shell: bash
-        env:
-          EXCLUDE_REGEX: ${{ inputs.test-exclude-regex }}
-        run: |
-          set -euo pipefail
-          mapfile -t pkgs < <(go list ./... | grep -Ev "${EXCLUDE_REGEX}" || true)
-          if [ "${#pkgs[@]}" -eq 0 ]; then
-            echo "::error::No test packages found after exclusion filter"
-            exit 1
-          fi
-          printf 'list=%s\n' "${pkgs[*]}" >> "$GITHUB_OUTPUT"
-
-      - name: Test
-        id: test
-        shell: bash
-        run: go test -count=1 -timeout=120s ${{ steps.pkgs.outputs.list }}
-
-      - name: Race test
-        id: race
-        shell: bash
-        run: go test -count=1 -timeout=120s -race ${{ steps.pkgs.outputs.list }}
 
       - name: Determine next version
         id: version
@@ -619,8 +687,15 @@ jobs:
           VERSION: ${{ steps.version.outputs.version_tag }}
           GORELEASE: ${{ steps.gorelease.outputs.path }}
           GORELEASE_GOROOT: ${{ steps.gorelease.outputs.goroot }}
+          TOKEN: ${{ secrets.OTFABRIC_READ_TOKEN }}
         run: |
           set -uo pipefail
+          # gorelease downloads the base version; it runs no module code.
+          if [ -n "${TOKEN:-}" ]; then
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="url.https://x-access-token:${TOKEN}@github.com/otfabric/.insteadOf"
+            export GIT_CONFIG_VALUE_0="https://github.com/otfabric/"
+          fi
           case "$MODE" in
             enforce|report) ;;
             *) echo "::error::api-compatibility must be enforce or report, got '$MODE'"; exit 1 ;;
@@ -821,10 +896,10 @@ jobs:
           V0_DOCUMENTED: ${{ steps.v0notes.outputs.documented }}
           GORELEASE_VERSION: ${{ inputs.gorelease-version }}
           GORELEASE_GO: ${{ steps.gorelease.outputs.go }}
-          TEST_PACKAGES: ${{ steps.pkgs.outputs.list }}
-          VET_OUTCOME: ${{ steps.vet.outcome }}
-          TEST_OUTCOME: ${{ steps.test.outcome }}
-          RACE_OUTCOME: ${{ steps.race.outcome }}
+          TEST_PACKAGES: ${{ needs.validate.outputs.packages }}
+          VET_OUTCOME: ${{ needs.validate.outputs.vet }}
+          TEST_OUTCOME: ${{ needs.validate.outputs.test }}
+          RACE_OUTCOME: ${{ needs.validate.outputs.race }}
           API_OUTCOME: ${{ steps.api.outcome }}
           TAG_EXISTS_OUTCOME: ${{ steps.tagcheck.outcome }}
           CONSUMERS_RESULT: ${{ needs.consumers.result }}
@@ -923,17 +998,22 @@ jobs:
           name: release-evidence
           path: ${{ steps.evidence.outputs.file }}
 
+      # The checkout keeps no credentials: the push gets the token here.
       - name: Create and push annotated tag
         shell: bash
         env:
           TAG: ${{ steps.version.outputs.tag }}
           SHA: ${{ github.sha }}
+          PUSH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git tag -a "$TAG" -m "Release $TAG" "$SHA"
-          git push origin "refs/tags/$TAG"
+          auth=$(printf 'x-access-token:%s' "$PUSH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}" \
+            git push origin "refs/tags/$TAG"
 
       - name: Update moving major tag
         if: inputs.update-major-tag
@@ -942,10 +1022,14 @@ jobs:
           MAJOR_TAG: ${{ steps.version.outputs.major_tag }}
           TAG: ${{ steps.version.outputs.tag }}
           SHA: ${{ github.sha }}
+          PUSH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           git tag -fa "$MAJOR_TAG" -m "Update $MAJOR_TAG to $TAG" "$SHA"
-          git push origin "refs/tags/$MAJOR_TAG" --force
+          auth=$(printf 'x-access-token:%s' "$PUSH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}" \
+            git push origin "refs/tags/$MAJOR_TAG" --force
 
       - name: Create GitHub release
         shell: bash

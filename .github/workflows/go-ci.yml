@@ -79,10 +79,10 @@ on:
         type: boolean
         default: true
       golangci-lint-version:
-        description: "golangci-lint version to install (e.g. v2.1.6)."
+        description: "golangci-lint version to install (e.g. v2.16.0)."
         required: false
         type: string
-        default: "v2.1.6"
+        default: "v2.16.0"
       module-dir:
         description: "Directory of the Go module, relative to the repository root."
         required: false
@@ -130,7 +130,7 @@ on:
           evaluates a repository at the policy version it pins, up to its own.
         required: false
         type: string
-        default: "v1.9.1"
+        default: "v1.13.1"
     secrets:
       OTFABRIC_READ_TOKEN:
         description: >-
@@ -141,9 +141,10 @@ on:
           same-repository run lacks it.
         required: false
 
+# Only the job that uploads to Codecov gets an OIDC token. A caller still
+# grants id-token: write, because it must grant what any job requests.
 permissions:
   contents: read
-  id-token: write # Codecov OIDC token exchange
 
 env:
   GOPRIVATE: github.com/otfabric/*
@@ -157,6 +158,9 @@ jobs:
     name: Lint & Coverage
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+      id-token: write # Codecov OIDC token exchange
     defaults:
       run:
         working-directory: ${{ inputs.module-dir }}
@@ -201,24 +205,22 @@ jobs:
             go.sum
             **/go.sum
 
-      - name: Configure private module access
+      - name: Verify module tidiness and download dependencies
         shell: bash
         env:
           TOKEN: ${{ secrets.OTFABRIC_READ_TOKEN }}
         run: |
+          set -euo pipefail
+          # The read token exists only in this step, for private
+          # github.com/otfabric/* modules; nothing from the module runs here.
           if [ -n "${TOKEN}" ]; then
-            git config --global url."https://x-access-token:${TOKEN}@github.com/otfabric/".insteadOf "https://github.com/otfabric/"
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="url.https://x-access-token:${TOKEN}@github.com/otfabric/.insteadOf"
+            export GIT_CONFIG_VALUE_0="https://github.com/otfabric/"
           fi
-
-      - name: Verify module tidiness
-        shell: bash
-        run: |
           go mod tidy
           git diff --exit-code
-
-      - name: Download dependencies
-        shell: bash
-        run: go mod download
+          go mod download
 
       - name: Verify dependencies
         shell: bash
@@ -255,6 +257,7 @@ jobs:
         env:
           COVERPKG: ${{ inputs.coverpkg }}
           COVERMODE: ${{ inputs.coverage-mode }}
+          PKGS: ${{ steps.pkgs.outputs.list }}
         run: |
           set -euo pipefail
           cover_args=()
@@ -262,11 +265,11 @@ jobs:
             cover_args+=(-coverpkg="${COVERPKG}")
             echo "Using -coverpkg=${COVERPKG}"
           fi
-          # shellcheck disable=SC2086 # intentional: package list is space-separated
+          read -ra pkgs <<< "${PKGS}"
           go test -count=1 -timeout=120s \
             -coverprofile=coverage.out -covermode="${COVERMODE}" \
             "${cover_args[@]}" \
-            ${{ steps.pkgs.outputs.list }}
+            "${pkgs[@]}"
           go tool cover -func=coverage.out | tee coverage.txt
           go tool cover -html=coverage.out -o coverage.html
 
@@ -389,18 +392,20 @@ jobs:
             go.sum
             **/go.sum
 
-      - name: Configure private module access
+      - name: Download dependencies
         shell: bash
         env:
           TOKEN: ${{ secrets.OTFABRIC_READ_TOKEN }}
         run: |
+          set -euo pipefail
+          # The read token exists only in this step, for private
+          # github.com/otfabric/* modules; nothing from the module runs here.
           if [ -n "${TOKEN}" ]; then
-            git config --global url."https://x-access-token:${TOKEN}@github.com/otfabric/".insteadOf "https://github.com/otfabric/"
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="url.https://x-access-token:${TOKEN}@github.com/otfabric/.insteadOf"
+            export GIT_CONFIG_VALUE_0="https://github.com/otfabric/"
           fi
-
-      - name: Download dependencies
-        shell: bash
-        run: go mod download
+          go mod download
 
       - name: Resolve test packages
         id: pkgs
@@ -419,12 +424,20 @@ jobs:
       - name: Test
         if: ${{ !matrix.race }}
         shell: bash
-        run: go test -count=1 -timeout=120s ${{ steps.pkgs.outputs.list }}
+        env:
+          PKGS: ${{ steps.pkgs.outputs.list }}
+        run: |
+          read -ra pkgs <<< "${PKGS}"
+          go test -count=1 -timeout=120s "${pkgs[@]}"
 
       - name: Race test
         if: ${{ matrix.race }}
         shell: bash
-        run: go test -count=1 -timeout=120s -race ${{ steps.pkgs.outputs.list }}
+        env:
+          PKGS: ${{ steps.pkgs.outputs.list }}
+        run: |
+          read -ra pkgs <<< "${PKGS}"
+          go test -count=1 -timeout=120s -race "${pkgs[@]}"
 
   # ---------------------------------------------------------------------------
   # Optional gates. Off by default so that existing callers keep their
@@ -450,14 +463,20 @@ jobs:
           go-version: stable
           cache: false
 
-      - name: Configure private module access
+      - name: Download dependencies
         shell: bash
         env:
           TOKEN: ${{ secrets.OTFABRIC_READ_TOKEN }}
         run: |
+          set -euo pipefail
+          # The read token exists only in this step, for private
+          # github.com/otfabric/* modules; nothing from the module runs here.
           if [ -n "${TOKEN}" ]; then
-            git config --global url."https://x-access-token:${TOKEN}@github.com/otfabric/".insteadOf "https://github.com/otfabric/"
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="url.https://x-access-token:${TOKEN}@github.com/otfabric/.insteadOf"
+            export GIT_CONFIG_VALUE_0="https://github.com/otfabric/"
           fi
+          go mod download
 
       - name: govulncheck
         shell: bash
@@ -488,14 +507,20 @@ jobs:
             go.sum
             **/go.sum
 
-      - name: Configure private module access
+      - name: Download dependencies
         shell: bash
         env:
           TOKEN: ${{ secrets.OTFABRIC_READ_TOKEN }}
         run: |
+          set -euo pipefail
+          # The read token exists only in this step, for private
+          # github.com/otfabric/* modules; nothing from the module runs here.
           if [ -n "${TOKEN}" ]; then
-            git config --global url."https://x-access-token:${TOKEN}@github.com/otfabric/".insteadOf "https://github.com/otfabric/"
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="url.https://x-access-token:${TOKEN}@github.com/otfabric/.insteadOf"
+            export GIT_CONFIG_VALUE_0="https://github.com/otfabric/"
           fi
+          go mod download
 
       - name: Fuzz every target
         shell: bash
@@ -573,13 +598,6 @@ jobs:
           go-version: stable
           cache: false
 
-      - name: Configure private module access
-        if: steps.gate.outputs.run == 'true'
-        shell: bash
-        env:
-          TOKEN: ${{ secrets.OTFABRIC_READ_TOKEN }}
-        run: git config --global url."https://x-access-token:${TOKEN}@github.com/otfabric/engineering".insteadOf "https://github.com/otfabric/engineering"
-
       # Exit codes do not depend on the format, so one run gives the log, the
       # summary and the verdict. Whether findings block is up to the mode in
       # .otfabric/policy.yaml.
@@ -590,6 +608,13 @@ jobs:
           GOWORK: "off"
           GOPRIVATE: github.com/otfabric/engineering
           VERSION: ${{ inputs.policy-version }}
+          TOKEN: ${{ secrets.OTFABRIC_READ_TOKEN }}
         run: |
           set -euo pipefail
+          # The read token only in this step, for otfabric/engineering.
+          if [ -n "${TOKEN:-}" ]; then
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="url.https://x-access-token:${TOKEN}@github.com/otfabric/engineering.insteadOf"
+            export GIT_CONFIG_VALUE_0="https://github.com/otfabric/engineering"
+          fi
           go run "github.com/otfabric/engineering/cmd/otfabric-policy@${VERSION}" check -format markdown . | tee -a "$GITHUB_STEP_SUMMARY"

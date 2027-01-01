@@ -124,7 +124,7 @@ consumers empty '# nothing but a comment'
 if python3 - "$wf" <<'EOF'; then
 import re, sys
 text = open(sys.argv[1]).read()
-job = text.split("\n  consumers:\n", 1)[1].split("\n  release-package:\n", 1)[0]
+job = re.split(r"\n  [a-z-]+:\n", text.split("\n  consumers:\n", 1)[1], maxsplit=1)[0]
 problems = []
 if not re.search(r"^    permissions:\n      contents: read$", job, re.M):
     problems.append("the job is not read-only")
